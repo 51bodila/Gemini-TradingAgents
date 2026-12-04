@@ -71,6 +71,28 @@ def doctor():
         print(f"  {k:28s} {'set' if os.environ.get(k) else '-'}")
 
 
+def _api_tools(ap, value, dry_run):
+    """Validate --with-tools: known names, a Gemini API key, and the tools actually installed."""
+    if not value:
+        return set()
+    from .stages import _key, tool_exe
+    tools = {part.strip() for part in value.split(",") if part.strip()}
+    if not tools or not tools <= {"vibe", "committee", "ta"}:
+        ap.error("--with-tools requires one or more of vibe, committee, ta")
+    if dry_run:
+        return tools
+    if not _key():
+        ap.error("--with-tools needs GEMINI_API_KEY (or GOOGLE_API_KEY) in .env: these tools call the Gemini API")
+    missing = []
+    if tools & {"vibe", "committee"} and not shutil.which(tool_exe("vibe", "vibe-trading")):
+        missing.append("Vibe-Trading (.tools/vibe)")
+    if "ta" in tools and not shutil.which("tradingagents") and platform.system() != "Windows":
+        missing.append("TradingAgents")
+    if missing:
+        ap.error(f"--with-tools: {', '.join(missing)} not installed; see install.sh / install.ps1")
+    return tools
+
+
 def main(argv=None):
     load_env()
     from .certs import env as ca_env
@@ -82,7 +104,7 @@ def main(argv=None):
     ap.add_argument("--antigravity", action="store_true", help="research a symbol with the local Google login in agy")
     ap.add_argument("--out", default="reports")
     cmds = {"audit", "doctor", "models", "score"}
-    takes_value = {"--out", "--only", "--capital", "--report"}
+    takes_value = {"--out", "--only", "--capital", "--report", "--with-tools"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
         ap.add_argument("symbol")
@@ -91,6 +113,8 @@ def main(argv=None):
         ap.add_argument("--deep", action="store_true", help="heavier Vibe-Trading run (2 years, 30 steps): slower and costlier")
         ap.add_argument("--fast", action="store_true", help="cheapest: Vibe-Trading 4 steps + one Argon committee call")
         ap.add_argument("--paper", action="store_true", help="build the Alpaca PAPER order from the latest verdict")
+        ap.add_argument("--with-tools", help="with --antigravity: also run these installed tools with GEMINI_API_KEY "
+                        "(comma list: vibe, committee, ta)")
         ap.add_argument("--send", action="store_true", help="with --paper: send it (paper-api.alpaca.markets only)")
         args = ap.parse_args(argv)
         if args.paper and args.send and args.dry_run:
@@ -121,10 +145,13 @@ def main(argv=None):
                 stamp += "-dryrun"
             try:
                 r, usage = run_antigravity(args.symbol, out, stamp, args.capital, args.dry_run,
-                                          only=selected, fast=args.fast, deep=args.deep)
+                                          only=selected, fast=args.fast, deep=args.deep,
+                                          tools=_api_tools(ap, args.with_tools, args.dry_run))
             except (AntigravityError, OSError, ValueError) as e:
                 ap.exit(1, f"Antigravity research failed: {e}\n")
         else:
+            if args.with_tools:
+                ap.error("--with-tools only applies to --antigravity (the API workflow already runs every tool)")
             llm = Gemini(dry_run=args.dry_run)
             r = run(llm, args.symbol, out, args.capital, args.dry_run, args.only.split(",") if args.only else None, deep=args.deep, fast=args.fast)
             stamp = datetime.now().strftime("%Y%m%d-%H%M") + ("-dryrun" if args.dry_run else "")

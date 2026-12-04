@@ -31,6 +31,7 @@ VERDICT = {**judge.SCHEMA, "properties": {
 DEFAULT_PLAN = {**brain.DEFAULT_PLAN, "source": "Python fallback", "thesis": "Evaluate the default SMA rules against buy-and-hold.",
                 "strategies": [{"name": name, "rules": backtest.DESCRIPTIONS[name]} for name in ("long", "short")]}
 NO_TRADE = {"verdict": "NO-GO", "decision": "no trade", "reasons": ["Dry run: no model called."]}
+API_TOOLS = ("vibe", "committee", "ta")  # real tools run with GEMINI_API_KEY next to the agy stages
 PANEL = {
     "Bull analyst": "Develop the strongest support for a long thesis and identify what could disprove it.",
     "Bear analyst": "Develop the strongest adverse case, with verifiable evidence and an explicit invalidation.",
@@ -146,6 +147,32 @@ INVESTOR REPLAY
     return stage
 
 
+def _api_tools(tools, symbol, evidence, plan_txt, dry_run, fast, deep):
+    """Run the installed API-key tools (Vibe-Trading, its committee, TradingAgents) as extra research stages.
+    Their output is evidence for the agy judge; the Python backtest still gates every GO."""
+    iters = os.environ.get("GD_VIBE_MAX_ITER_FAST", "4") if fast else None
+    calls = {
+        "vibe": ("Vibe-Trading", lambda: stages.vibe_trading(symbol, dry_run, deep, plan_txt, iters)),
+        "committee": ("Investment committee (Vibe-Trading)", lambda: stages.committee(symbol, dry_run)),
+        "ta": ("TradingAgents", lambda: stages.trading_agents(symbol, f"{evidence}\n\n{plan_txt}", dry_run)),
+    }
+    selected = [name for name in API_TOOLS if name in tools]
+    results = []
+    with ThreadPoolExecutor(max_workers=len(selected)) as pool:
+        jobs = [(calls[name][0], pool.submit(calls[name][1])) for name in selected]
+        for label, job in jobs:
+            try:
+                stage = job.result()
+            except Exception as e:  # a broken third-party tool must not stop the run
+                stage = {"stage": label, "status": "failed", "model": "", "command": "", "output": "",
+                         "stderr": f"{type(e).__name__}: {str(e)[:300]}"}
+            # API tokens are billed to the key, so keep them out of the Antigravity usage table
+            stage["api_usage"] = stage.pop("usage", None)
+            stage["stage"] = f"{stage['stage']} (API key)"
+            results.append(stage)
+    return results
+
+
 def _judge(agent, symbol, metrics, research_stages, mandate, bt, ran_backtest):
     prompt = (
         "Issue the final risk review based on the independent research stages below.\n"
@@ -175,7 +202,7 @@ def _judge(agent, symbol, metrics, research_stages, mandate, bt, ran_backtest):
     return verdict, stage, bt["test_end"] if validated else ""
 
 
-def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fast=False, deep=False):
+def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fast=False, deep=False, tools=()):
     symbol = symbol.upper()
     todo = only if only is not None else {"brain", "vibe", "committee"} | ({"aihf"} if stages.has_aihf_data() else set())
     agent = antigravity.Antigravity(dry_run)
@@ -196,13 +223,15 @@ def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fas
     evidence = f"ASSET {symbol}\n{metrics_txt}\n{json.dumps(snapshot, ensure_ascii=False)}"
     research_stages = [{"stage": "Market evidence", "model": "Python", "command": "",
                         "status": "dry run" if dry_run else "collected", "output": evidence}]
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         plan_job = pool.submit(_research_plan, agent, evidence) if "brain" in todo else None
         committee_job = pool.submit(_committee, agent, evidence, fast) if "committee" in todo else None
         plan = DEFAULT_PLAN
         if plan_job:
             plan, stage = plan_job.result()
             research_stages.append(stage)
+        tools_job = (pool.submit(_api_tools, set(tools), symbol, evidence, brain.plan_text(plan), dry_run, fast, deep)
+                     if tools else None)
         bt = {"status": "not run"}
         if "vibe" in todo:
             if dry_run:
@@ -218,6 +247,8 @@ def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fas
             research_stages.append(bt_stage)
         if committee_job:
             research_stages.extend(committee_job.result())
+        if tools_job:
+            research_stages.extend(tools_job.result())
 
     if "aihf" in todo:
         research_stages.append(_investor_review(agent, evidence, bars, snapshot, out_dir, symbol))

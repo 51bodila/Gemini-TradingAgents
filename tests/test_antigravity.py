@@ -234,3 +234,57 @@ def test_research_dry_run_makes_no_external_calls(monkeypatch, tmp_path):
                      "--dry-run", "--out", str(tmp_path)]) == 0
     assert not (tmp_path / "AAPL-latest.order.json").exists()
     assert "Investor review" in next(p for p in tmp_path.glob("*.md") if "-datapack" not in p.name).read_text()
+
+
+def test_with_tools_adds_api_tool_output_for_the_judge(monkeypatch, tmp_path, setup):
+    from gemini_tradingagents import cli as cli_module, stages
+    calls = []
+
+    def tool(name):
+        def fake(*args, **kwargs):
+            calls.append(name)
+            return {"stage": name, "status": "ok", "model": "api-model", "command": name,
+                    "output": f"{name.upper()}_MARKER", "stderr": "", "usage": {"input_tokens": 999}}
+        return fake
+
+    monkeypatch.setattr(stages, "vibe_trading", tool("Vibe-Trading"))
+    monkeypatch.setattr(stages, "trading_agents", tool("TradingAgents"))
+    monkeypatch.setattr(stages, "committee", tool("Investment committee (Vibe-Trading)"))
+    monkeypatch.setattr(cli_module.shutil, "which", lambda name: "/local/bin/" + str(name).split("/")[-1])
+
+    def agy(cmd, **kwargs):
+        prompt, schema, streaming = _handle_invocation(cmd, kwargs)
+        if "verdict" in schema["properties"]:
+            assert "VIBE-TRADING_MARKER" in prompt and "TRADINGAGENTS_MARKER" in prompt
+            assert "Vibe-Trading (API key)" in prompt
+            answer = {"verdict": "NO-GO", "decision": "no trade", "reasons": ["Fixture"], "p_win": None,
+                      "thesis": "", "edge": "", "other_side": "", "invalidation": "", "unpaid_risks": []}
+        else:
+            answer = {"analysis": "Fixture"}
+        return _response(cmd, answer, streaming)
+
+    monkeypatch.setattr(antigravity.subprocess, "run", agy)
+    assert cli.main(["AAPL", "--antigravity", "--only", "vibe", "--with-tools", "vibe,ta",
+                     "--out", str(tmp_path)]) == 0
+    assert sorted(calls) == ["TradingAgents", "Vibe-Trading"]
+    report = next(p for p in tmp_path.glob("*.md") if "-datapack" not in p.name).read_text(encoding="utf-8")
+    assert "| 999 |" not in report  # API-key tokens stay out of the Antigravity usage table
+
+
+@pytest.mark.parametrize(("argv", "message"), [
+    (["--with-tools", "vibe,unknown"], "one or more of vibe, committee, ta"),
+    (["--with-tools", "ta"], "needs GEMINI_API_KEY"),
+])
+def test_with_tools_validation(monkeypatch, tmp_path, setup, capsys, argv, message):
+    monkeypatch.delenv("GEMINI_API_KEY")
+    monkeypatch.delenv("GOOGLE_API_KEY")
+    with pytest.raises(SystemExit) as error:
+        cli.main(["AAPL", "--antigravity", *argv, "--out", str(tmp_path)])
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_with_tools_requires_antigravity(monkeypatch, tmp_path, setup, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["AAPL", "--with-tools", "vibe", "--dry-run", "--out", str(tmp_path)])
+    assert "only applies to --antigravity" in capsys.readouterr().err
