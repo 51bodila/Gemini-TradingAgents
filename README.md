@@ -8,7 +8,7 @@ One command, four Gemini 4 models. Gemini 4 Neon thinks up the trade, Hydrogen b
 hedge fund committee, and Carbon decides: GO, GO SMALLER or NO-GO, with entry, stop, two targets and position size.
 Built on three of the most-starred open-source trading projects and Google's own agent framework.
 
-**Requirements: Python 3.11, 3.12 or 3.13, and one Gemini API key on a Google project with billing enabled.** Windows, macOS, Linux. Market data needs no extra keys.
+**Requirements: Python 3.11, 3.12 or 3.13.** Windows, macOS, Linux. The default workflow uses a Gemini API key on a Google project with billing enabled. The [Antigravity workflow](#use-your-google-ai-subscription) uses a local Google sign-in.
 
 Billing is required: Gemini 4 Argon, Neon and Carbon have no free tier, and Hydrogen's free tier (20 requests a day) is not enough for one report. See [Cost](#cost).
 
@@ -88,6 +88,39 @@ gemini-tradingagents audit strategy.py --report backtest.txt   # Neon lists bugs
 Every run also saves the data pack (`reports/<TICKER>-<time>-datapack.json` and `.md`): Python price metrics from Yahoo Finance with their as-of date, plus Vibe-Trading's prices, fundamentals, news and backtest with sources. The committee, Neon and the judge all work from it.
 
 The report has the final verdict, the hard-rule checks, the judge's reasons and the conflicts it found between the three systems, the position size computed in Python, the target position with Target 1 (1R) and Target 2 (the judge's target, or 2.5R if it gave none), every tool's command and output, and the cost of the direct Gemini calls.
+
+## Use your Google AI subscription
+
+Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli), then run `agy` once and sign in with the Google account that holds your subscription. From this repository:
+
+```sh
+python3 -m gemini_tradingagents AAPL --antigravity
+python3 -m gemini_tradingagents AAPL --antigravity --fast
+python3 -m gemini_tradingagents AAPL --antigravity --deep
+python3 -m gemini_tradingagents AAPL --antigravity --only brain,vibe,committee,aihf
+python3 -m gemini_tradingagents AAPL --antigravity --dry-run
+python3 -m gemini_tradingagents audit strategy.py --antigravity --report backtest.txt
+python3 -m gemini_tradingagents models --antigravity
+python3 -m gemini_tradingagents score --antigravity
+python3 -m gemini_tradingagents AAPL --antigravity --paper
+```
+
+| Stage | Subscription workflow |
+|---|---|
+| `brain` | A research session reviews the price, news and fundamental data pack, proposes a thesis and selects executable test strategies. |
+| `vibe` | Python tests the selected SMA, momentum or breakout rules against buy-and-hold. It fits each parameter grid on prior bars, leaves an embargo, and reports test trades, returns, drawdown, Sharpe, CAGR and a seeded Monte Carlo bootstrap. |
+| `committee` | The bull, bear and risk analyst review the same market evidence in separate sessions. The portfolio manager reads those reviews and records a directional vote. The research plan and its conclusions enter the final judge after the committee votes. |
+| `aihf` | An investor review covers value, business quality, adverse cases and earnings momentum. Its separate Python replay uses dated SEC filings for EPS factors when available and always includes a price benchmark. |
+| Final judge | A separate session reads the stage outputs. Python applies the same risk checks, two-opinions rule, position sizing and paper-order checks. |
+| `audit` | One session inspects the supplied strategy and optional report. A second verifies the findings against the same inputs. |
+
+The default backtest uses three test windows. `--fast` uses two and runs one independent committee session. `--deep` requests about two years of prices and five test windows. `--only` selects research stages and the final judge always runs. Use `--dry-run` to preview stages and reports without fetching market data or starting Antigravity.
+
+Each Antigravity assessment gets a fresh workspace and session. Set `GD_ANTIGRAVITY_MODEL` for a shared model, or use `GD_ANTIGRAVITY_MODEL_STRATEGIST`, `GD_ANTIGRAVITY_MODEL_ANALYST` and `GD_ANTIGRAVITY_MODEL_JUDGE` to choose models by role. `agy models` lists the model slugs available to your account. Reports track token usage by stage.
+
+Native Antigravity tasks and Python implement the subscription workflow. The API workflow uses TradingAgents, Vibe-Trading, ADK and ai-hedge-fund. Yahoo supplies ticker headlines and quarterly fundamentals when available. Set `SEC_USER_AGENT` to your name and email to add SEC filings and point-in-time EPS data. The optional investor panel runs when configured for ai-hedge-fund or requested as `--only aihf`. Its optional income statements use `FINANCIAL_DATASETS_API_KEY`. x402-funded data access is available in the API workflow.
+
+The same report directory holds the data pack, judgment, journal and TradingView script. Paper order generation reads the saved verdict. Sending a paper order still requires explicit `--send` and Alpaca paper account credentials.
 
 ## Cost
 

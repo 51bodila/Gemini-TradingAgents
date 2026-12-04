@@ -13,7 +13,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 UA = "Mozilla/5.0 (gemini-tradingagents research tool)"
 LAST_NAME = {}  # symbol -> company name from the price source
@@ -131,21 +133,24 @@ FACT_KEYS = ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", 
              "NetCashProvidedByUsedInOperatingActivities", "PaymentsToAcquirePropertyPlantAndEquipment"]
 
 
-def sec_facts(ticker):
-    """Last 8 reported values of key US-GAAP facts from SEC EDGAR. Returns text, or a note why it is missing."""
-    ua = os.environ.get("SEC_USER_AGENT")
-    if not ua:
-        return "SEC filings skipped: set SEC_USER_AGENT=\"Your Name your@email\" in .env (SEC requires it)."
-    if is_crypto(ticker):
-        return "No SEC filings for crypto."
+def sec_company(ticker, ua):
     tickers = _get("https://www.sec.gov/files/company_tickers.json", ua=ua)
     time.sleep(0.2)  # SEC fair access: stay well under 10 requests per second
     cik = next((v["cik_str"] for v in tickers.values() if v["ticker"].upper() == ticker.upper()), None)
-    if not cik:
-        return f"SEC: no CIK found for {ticker} (not a US filer, or an ETF)."
-    facts = _get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json", ua=ua)
+    url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json" if cik else None
+    return url, _get(url, ua=ua) if url else {}
+
+
+def sec_snapshot(ticker):
+    """Recent US-GAAP accounting facts and dated quarterly EPS filings."""
+    ua = os.environ.get("SEC_USER_AGENT")
+    if not ua or is_crypto(ticker):
+        return {"status": "skipped"}
+    url, facts = sec_company(ticker, ua)
+    if not url:
+        return {"status": "not a US filer"}
     gaap = facts.get("facts", {}).get("us-gaap", {})
-    lines = [f"SEC EDGAR company facts for {facts.get('entityName', ticker)} (CIK {cik}):"]
+    values = {}
     for k in FACT_KEYS:
         if k not in gaap:
             continue
@@ -161,5 +166,81 @@ def sec_facts(ticker):
             last.append(f"{r['end']} {r['fp']} {r['val']:,}")
             if len(last) == 8:
                 break
-        lines.append(f"- {k} ({unit}): " + "; ".join(last))
+        values[k] = {"unit": unit, "recent": last}
+    eps = gaap.get("EarningsPerShareDiluted", {}).get("units", {}).get("USD/shares", [])
+    quarters = []
+    for row in eps:
+        if row.get("form") not in ("10-Q", "10-K") or not all(row.get(k) for k in ("start", "end", "filed")):
+            continue
+        start = datetime.fromisoformat(row["start"]).date()
+        end = datetime.fromisoformat(row["end"]).date()
+        if 70 <= (end - start).days <= 110:
+            quarters.append({"period_end": row["end"], "available": row["filed"], "eps": row["val"]})
+    quarters.sort(key=lambda row: (row["available"], row["period_end"]))
+    return {"source": url, "company": facts.get("entityName", ticker), "facts": values, "quarterly_eps": quarters[-120:]}
+
+
+def sec_facts(ticker):
+    """Last eight reported values of key US-GAAP facts as text."""
+    if not os.environ.get("SEC_USER_AGENT"):
+        return "SEC filings skipped: set SEC_USER_AGENT=\"Your Name your@email\" in .env (SEC requires it)."
+    if is_crypto(ticker):
+        return "No SEC filings for crypto."
+    snapshot = sec_snapshot(ticker)
+    if "source" not in snapshot:
+        return f"SEC: no CIK found for {ticker} (not a US filer, or an ETF)."
+    cik = int(snapshot["source"].rsplit("CIK", 1)[1].split(".", 1)[0])
+    lines = [f"SEC EDGAR company facts for {snapshot['company']} (CIK {cik}):"]
+    for metric, facts in snapshot["facts"].items():
+        lines.append(f"- {metric} ({facts['unit']}): " + "; ".join(facts["recent"]))
     return "\n".join(lines)
+
+
+def headlines(symbol, limit=6):
+    """Recent ticker headlines with stable source URLs and publication dates."""
+    query = urllib.parse.urlencode({"s": symbol, "region": "US", "lang": "en-US"})
+    url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?{query}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=10) as response:
+        root = ET.fromstring(response.read(512_000))
+    rows = []
+    for item in root.findall("./channel/item"):
+        link, title = item.findtext("link", "").strip(), item.findtext("title", "").strip()
+        if not title or urllib.parse.urlsplit(link).scheme not in ("https", "http"):
+            continue
+        try:
+            published = parsedate_to_datetime(item.findtext("pubDate", "")).isoformat()
+        except (TypeError, ValueError):
+            published = None
+        rows.append({"title": title, "published": published, "url": link})
+        if len(rows) == limit:
+            break
+    return {"source": url, "headlines": rows}
+
+
+def financials(symbol):
+    """Recent publicly reported quarterly fundamentals keyed by report period."""
+    fields = ("TotalRevenue", "OperatingIncome", "NetIncome", "DilutedEPS", "TotalDebt", "FreeCashFlow")
+    types = [f"quarterly{field}" for field in fields]
+    now = int(time.time())
+    ticker = urllib.parse.quote(symbol, safe="")
+    query = urllib.parse.urlencode({"symbol": symbol, "type": ",".join(types),
+                                    "period1": now - 3 * 365 * 86_400, "period2": now})
+    url = f"https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{ticker}?{query}"
+    series = _get(url, timeout=10).get("timeseries", {})
+    return {"source": url, "quarters": {
+        metric: [{"period_end": row.get("asOfDate"), "currency": row.get("currencyCode"),
+                  "value": (row.get("reportedValue") or {}).get("raw")} for row in item[metric][-4:] if row]
+        for item in (series.get("result") or []) for metric in types if item.get(metric)
+    }}
+
+
+def investor_financials(symbol, api_key):
+    """Optional Financial Datasets input for the investor panel."""
+    query = urllib.parse.urlencode({"ticker": symbol, "period": "quarterly", "limit": 4})
+    url = f"https://api.financialdatasets.ai/financials/income-statements/?{query}"
+    request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    request.add_unredirected_header("X-API-KEY", api_key)
+    fields = ("report_period", "currency", "revenue", "net_income", "operating_income", "earnings_per_share")
+    with urllib.request.urlopen(request, timeout=10) as response:
+        rows = json.loads(response.read()).get("income_statements", [])
+    return {"source": url, "income_statements": [{key: row.get(key) for key in fields} for row in rows]}

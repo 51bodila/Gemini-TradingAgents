@@ -125,14 +125,15 @@ def from_run(r):
     j, o, rl = r.get("judge") or {}, r.get("order"), r.get("rules") or {}
     side = j.get("decision") if j.get("decision") in ("long", "short") and j.get("target_1") is not None else "none"
     st = {s.get("stage"): s for s in r.get("stages", [])}
-    vibe = next((s for k, s in st.items() if "Vibe" in str(k)), None)
+    backtest = next((s for k, s in st.items() if "Vibe" in str(k) or k == "Python backtest"), None)
     com = next((s for k, s in st.items() if "ommittee" in str(k)), None)
     factor = rl.get("size_factor", 1)
     unit = "shares" if not re.search(r"(-USD|USDT|USDC)$", r["symbol"]) else r["symbol"].split("-")[0]
     return {"note": f"Run {r.get('generated', '')}. Values below are this run's.", "symbol": r["symbol"], "side": side, "verdict": r.get("final", "NO-GO"),
             "entry": j.get("entry"), "stop": j.get("stop"), "t1": j.get("target_1"), "t2": j.get("target_2"),
             "regime": _line(r.get("plan_txt"), "Direction"), "thesis": _line(r.get("plan_txt"), "Thesis"),
-            "backtest": f"Vibe-Trading: {vibe['status']}" if vibe else "not run", "committee": f"{com['stage']}: {com['status']}" if com else "not run",
+            "backtest": f"{backtest['stage']}: {backtest['status']}" if backtest else "not run",
+            "committee": f"{com['stage']}: {com['status']}" if com else "not run",
             "rules": f"{rl.get('verdict', 'n/a')}" + (f", size cut to {factor:.0%}" if factor and factor < 1 else ""),
             "size": f"{o['qty']:g} {unit}" if o else "no position"}
 
