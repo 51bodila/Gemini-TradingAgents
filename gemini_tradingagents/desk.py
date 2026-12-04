@@ -49,11 +49,31 @@ def sizing(plan, m, capital):
             "stop_in_atr": per_unit / m["atr14"] if m.get("atr14") else None, "entry_vs_last_pct": (e / m["last_close"] - 1) * 100}
 
 
-def data_pack(sym, mtxt, vibe, out_dir, stamp, plan_txt=""):
-    """One pack for every later stage: Python metrics (Yahoo, as-of date inside) + Vibe-Trading's output. Saved as JSON and Markdown."""
-    pack = {"symbol": sym, "neon_plan": plan_txt, "python_metrics": {"source": "Yahoo Finance chart endpoint, computed by gemini-tradingagents", "text": mtxt},
-            "vibe_trading": {"model": vibe.get("model"), "status": vibe["status"], "output": vibe["output"]}}
-    md = f"# Data pack {sym}\n\n## Neon plan\n{plan_txt}\n\n## Python metrics (Yahoo Finance)\n```\n{mtxt}\n```\n\n## Vibe-Trading ({vibe.get('model')}, {vibe['status']})\n{vibe['output'] or '(no output)'}\n"
+def data_pack(sym, mtxt, evidence, out_dir, stamp, plan_txt="", *, subscription=False, market=None):
+    """Save price metrics, the research plan and the backtest evidence as JSON and Markdown."""
+    plan_key, plan_label = ("research_plan", "Antigravity plan") if subscription else ("neon_plan", "Neon plan")
+    evidence_key, label = ("python_backtest", "Python backtest") if subscription else ("vibe_trading", "Vibe-Trading")
+    source = "Binance public spot klines" if subscription and data.is_crypto(sym) else "Yahoo Finance chart endpoint"
+    pack = {"symbol": sym, plan_key: plan_txt, "python_metrics": {"source": f"{source}, computed by gemini-tradingagents", "text": mtxt},
+            evidence_key: {"model": evidence.get("model"), "status": evidence["status"], "output": evidence["output"]}}
+    if subscription:
+        pack[evidence_key]["results"] = evidence["results"]
+        pack["market_evidence"] = market
+    md = f"""# Data pack {sym}
+
+## {plan_label}
+{plan_txt}
+
+## Python metrics ({source})
+```
+{mtxt}
+```
+
+## {label} ({evidence.get('model')}, {evidence['status']})
+{evidence['output'] or '(no output)'}
+"""
+    if subscription:
+        md += f"\n## News and fundamentals\n```json\n{json.dumps(market, indent=2, ensure_ascii=False)}\n```\n"
     out = Path(out_dir)
     (out / f"{sym}-{stamp}-datapack.json").write_text(json.dumps(pack, indent=1), encoding="utf-8")
     (out / f"{sym}-{stamp}-datapack.md").write_text(md, encoding="utf-8")
@@ -120,6 +140,10 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
         verdict, engine = judge(llm, sym, mtxt, st, mand, dry_run)
     except Exception as e:
         verdict, engine = {"verdict": "NO-GO", "decision": "no trade", "reasons": [f"judge failed: {str(e)[:300]}"]}, "failed"
+    return _finalize(sym, out_dir, capital, m, mtxt, plan, ptxt, st, vibe.get("output", ""), verdict, engine)
+
+
+def _finalize(sym, out_dir, capital, m, mtxt, plan, ptxt, st, backtest_text, verdict, engine, *, check_history=True):
     # limits are frozen: keep only the fields the judge is allowed to return (no limit or kill-switch fields)
     verdict = {k: x for k, x in verdict.items() if k in JUDGE_SCHEMA["properties"]}
     verdict = add_targets(verdict)
@@ -129,16 +153,17 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
         for k in ("quantity", "position_usd", "position_pct_capital"):
             calc[k] *= factor
     final = rules.combine(rv, verdict.get("verdict", "NO-GO"))
-    com_txt = next((s["output"] for s in st if "ommittee" in s["stage"] and s["status"] == "ok" and s.get("output")), None)
+    committee = next((s for s in st if "ommittee" in s["stage"] and s["status"] == "ok" and s.get("output")), {})
     hist = None
     try:
         from . import score
-        if (Path(out_dir) / "journal.csv").exists():
+        if check_history and (Path(out_dir) / "journal.csv").exists():
             hist = score.history(score.resolve_all(Path(out_dir) / "journal.csv", data.daily_bars))
     except Exception:
         hist = None
-    lv, lres, lfactor, lnums = laws.check(verdict, calc, m, capital, sym, committee_text=com_txt,
-                                          plan_direction=plan.get("direction"), backtest_text=vibe.get("output", ""), history=hist)
+    lv, lres, lfactor, lnums = laws.check(verdict, calc, m, capital, sym, committee_text=committee.get("output"),
+                                          plan_direction=plan.get("direction"), backtest_text=backtest_text, history=hist,
+                                          committee_signal=committee.get("committee_signal"))
     if calc and lfactor < 1:
         for k in ("quantity", "position_usd", "position_pct_capital"):
             calc[k] *= lfactor
@@ -165,6 +190,21 @@ def laws_table(r):
 def report_md(r, usage_table):
     b = lambda xs: "\n".join(f"- {x}" for x in (xs or [])) or "- (none)"
     j = r["judge"]
+    judge_model = r.get("judge_model") or model_for("judge")
+    plan_label = "Antigravity thesis and test plan" if r.get("subscription") else "Neon's thesis and test plan"
+    conflicts_label = "Conflicting evidence" if r.get("subscription") else "Where the systems disagree"
+    tested = ""
+    if r.get("subscription"):
+        usage = f"## Antigravity usage\n{usage_table}"
+        tested = f"\nBacktest selected by the judge: {r.get('tested_strategy') or 'none'}\n"
+    else:
+        usage = f"""## Cost
+{tool_cost_table(r['stages'])}
+
+Direct Gemini calls by gemini-tradingagents:
+{usage_table}
+
+List prices per 1M tokens: Hydrogen $1.50/$7.50, Argon and Carbon $2/$10 (until Nov 30 2026), Neon $3/$15. Cached input is billed lower by Google, so real cost is at or below these numbers. On the free tier (Hydrogen) the actual cost is $0."""
     calc = "\n".join(f"- {k.replace('_', ' ')}: {v:,.2f}" for k, v in r["calc"].items() if isinstance(v, (int, float))) or "- no complete levels"
     sec = []
     for s in r["stages"]:
@@ -185,10 +225,10 @@ Hard rules (Python): **{r['rules']['verdict']}**
 Trading laws (Python): **{(r.get('laws') or {}).get('verdict', 'n/a')}**
 {laws_table(r)}
 
-Judge ({model_for('judge')}, {r['judge_engine']}): **{j.get('verdict', 'n/a')}**, {j.get('decision', 'n/a')} · entry {j.get('entry')} · stop {j.get('stop')} · Target 1 {j.get('target_1')} · Target 2 {j.get('target_2')}
+Judge ({judge_model}, {r['judge_engine']}): **{j.get('verdict', 'n/a')}**, {j.get('decision', 'n/a')} · entry {j.get('entry')} · stop {j.get('stop')} · Target 1 {j.get('target_1')} · Target 2 {j.get('target_2')}
 {b(j.get('reasons'))}
-
-Where the systems disagree:
+{tested}
+{conflicts_label}:
 {b(j.get('conflicts'))}
 
 Computed in Python:
@@ -199,7 +239,7 @@ Computed in Python:
 {json.dumps(r['order'], indent=1) if r['order'] else 'none: verdict is ' + r['final']}
 ```
 
-## Neon's thesis and test plan
+## {plan_label}
 {r['plan_txt']}
 
 ## What each system said (in pipeline order)
@@ -210,13 +250,7 @@ Computed in Python:
 {r['metrics_txt']}
 ```
 
-## Cost
-{tool_cost_table(r['stages'])}
-
-Direct Gemini calls by gemini-tradingagents:
-{usage_table}
-
-List prices per 1M tokens: Hydrogen $1.50/$7.50, Argon and Carbon $2/$10 (until Nov 30 2026), Neon $3/$15. Cached input is billed lower by Google, so real cost is at or below these numbers. On the free tier (Hydrogen) the actual cost is $0.
+{usage}
 """
 
 

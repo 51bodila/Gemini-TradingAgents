@@ -119,7 +119,8 @@ def dollar_volume(symbol, m):
     return v if symbol.upper().endswith("-USD") else v * last
 
 
-def check(v, calc, m, capital, symbol="", today=None, committee_text=None, plan_direction=None, backtest_text="", history=None):
+def check(v, calc, m, capital, symbol="", today=None, committee_text=None, plan_direction=None, backtest_text="", history=None,
+          committee_signal=None):
     """v: the judge's verdict (with target_1 / target_2), calc: sizing() output, m: data.metrics().
     committee_text: the Argon committee's output (None = committee not run). plan_direction: Neon's direction.
     backtest_text: Hydrogen's output. history: score.history() of earlier calls (None = no record yet).
@@ -178,11 +179,11 @@ def check(v, calc, m, capital, symbol="", today=None, committee_text=None, plan_
     opp = {"long": "short", "short": "long"}[v["decision"]]
     if plan_direction == opp:
         res("two_yes", "fail", f"Neon's plan is {plan_direction}, the judge wants {v['decision']}")
-    elif committee_text is None:
+    elif committee_text is None and committee_signal is None:
         factor = min(factor, k["half_cut"])
         res("two_yes", "cut", f"no committee ran: one yes only, size x{k['half_cut']:.2f}")
     else:
-        cdir, bear = committee_view(committee_text)
+        cdir, bear = committee_signal if committee_signal is not None else committee_view(committee_text)
         nums["committee"] = cdir
         if cdir == opp:
             res("two_yes", "fail", f"the committee says {cdir}, the judge wants {v['decision']}")

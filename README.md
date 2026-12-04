@@ -8,7 +8,7 @@ One command, four Gemini 4 models. Gemini 4 Neon thinks up the trade, Hydrogen b
 hedge fund committee, and Carbon decides: GO, GO SMALLER or NO-GO, with entry, stop, two targets and position size.
 Built on three of the most-starred open-source trading projects and Google's own agent framework.
 
-**Requirements: Python 3.11, 3.12 or 3.13, and one Gemini API key on a Google project with billing enabled.** Windows, macOS, Linux. Market data needs no extra keys.
+**Requirements: Python 3.11, 3.12 or 3.13.** Windows, macOS, Linux. The default workflow uses a Gemini API key on a Google project with billing enabled. If you also have a Google AI subscription, the [Antigravity option](#split-the-cost-with-a-google-ai-subscription) moves part of each report onto it.
 
 Billing is required: Gemini 4 Argon, Neon and Carbon have no free tier, and Hydrogen's free tier (20 requests a day) is not enough for one report. See [Cost](#cost).
 
@@ -88,6 +88,44 @@ gemini-tradingagents audit strategy.py --report backtest.txt   # Neon lists bugs
 Every run also saves the data pack (`reports/<TICKER>-<time>-datapack.json` and `.md`): Python price metrics from Yahoo Finance with their as-of date, plus Vibe-Trading's prices, fundamentals, news and backtest with sources. The committee, Neon and the judge all work from it.
 
 The report has the final verdict, the hard-rule checks, the judge's reasons and the conflicts it found between the three systems, the position size computed in Python, the target position with Target 1 (1R) and Target 2 (the judge's target, or 2.5R if it gave none), every tool's command and output, and the cost of the direct Gemini calls.
+
+## Split the cost with a Google AI subscription
+
+If you have a Google AI subscription, you can run part of every report on it and keep only the tools on your API key. Do the [Install](#install) steps above first (the installer, the `.env` key and `doctor`), then install the [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli), run `agy` once and sign in with the Google account that holds your subscription.
+
+```
+gemini-tradingagents AAPL --antigravity --with-tools vibe,committee,ta   # recommended: all tools, split billing
+gemini-tradingagents AAPL --antigravity --with-tools vibe                # cheaper: only Vibe-Trading on the API key
+gemini-tradingagents AAPL --antigravity                                  # subscription only, no API key used
+gemini-tradingagents AAPL --antigravity --fast                           # two test windows, one committee session
+gemini-tradingagents AAPL --antigravity --deep                           # two years of prices, five test windows
+gemini-tradingagents AAPL --antigravity --dry-run                        # preview, call nothing
+gemini-tradingagents audit strategy.py --antigravity --report backtest.txt
+gemini-tradingagents models --antigravity
+gemini-tradingagents AAPL --antigravity --paper
+```
+
+Who pays for what with `--antigravity --with-tools vibe,committee,ta`:
+
+| Stage | Runs on | Billed to |
+|---|---|---|
+| Thesis and test plan (`brain`) | Antigravity session | subscription |
+| Bull, bear and risk analysts, portfolio manager (`committee`) | separate Antigravity sessions | subscription |
+| Python backtest (`vibe`) | Python: SMA, momentum or breakout rules vs buy-and-hold, fitted on prior bars with an embargo, Monte Carlo bootstrap | free |
+| `--with-tools vibe` | Vibe-Trading agent backtest of the plan | API key |
+| `--with-tools committee` | Vibe-Trading `investment_committee` swarm | API key |
+| `--with-tools ta` | TradingAgents research on the market evidence | API key |
+| Investor review (`aihf`) | Antigravity session plus a Python replay on dated SEC EPS | subscription |
+| Final judge | separate Antigravity session | subscription |
+| Risk rules, Jane Street rules, sizing, paper order | Python | free |
+
+The tool reports reach the Antigravity judge as extra research stages, labelled "(API key)". A GO still needs a Python-tested strategy in the same direction with at least 30 test trades. Your API key and Alpaca credentials are never passed to `agy`. The report's "Antigravity usage" table counts only subscription tokens.
+
+Without `--with-tools`, no API key is used: the Python backtest and the Antigravity sessions stand in for the tools, so research is shallower (no agent-written strategies, no multi-agent debate). `--with-tools` stops with an error if `GEMINI_API_KEY` is missing or a requested tool is not installed.
+
+Other options work as in the API workflow: `--only` picks stages (brain, vibe, committee, aihf) and the judge always runs. Each Antigravity assessment gets a fresh, empty workspace and is told not to browse, run commands or read other files. Set `GD_ANTIGRAVITY_MODEL`, or `GD_ANTIGRAVITY_MODEL_STRATEGIST`, `GD_ANTIGRAVITY_MODEL_ANALYST` and `GD_ANTIGRAVITY_MODEL_JUDGE`, to choose models (`agy models` lists the slugs your account can use). Yahoo supplies headlines and quarterly fundamentals; set `SEC_USER_AGENT` to your name and email to add SEC filings and point-in-time EPS. The investor review runs when `FINANCIAL_DATASETS_API_KEY` is set or with `--only aihf`.
+
+Reports, data packs, the journal and TradingView scripts go to the same `reports/` directory as the API workflow. Sending a paper order still requires `--send` and Alpaca paper credentials.
 
 ## Cost
 
